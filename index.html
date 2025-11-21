@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Flappy Mini (HTML5)</title>
+<style>
+  :root { --bg: #70c5ce; --ground: #ded895; --bird: #ffdd57; --pipe: #4caf50; }
+  html,body { height:100%; margin:0; font-family: Arial, Helvetica, sans-serif; background:var(--bg); }
+  #gameWrap { display:flex; align-items:center; justify-content:center; height:100vh; }
+  canvas { background: linear-gradient(#9ee3ea, #70c5ce); border-radius: 8px; box-shadow: 0 6px 18px rgba(0,0,0,0.2); }
+  .uiTop {
+    position: absolute; top:18px; left:50%; transform:translateX(-50%); z-index:20;
+    color:#fff; font-weight:700; text-shadow:0 2px 4px rgba(0,0,0,0.2);
+  }
+  .hint { position: absolute; bottom:22px; left:50%; transform:translateX(-50%); color:#fff; opacity:0.9; }
+  .small { font-size: 13px; opacity:0.9; }
+</style>
+</head>
+<body>
+<div id="gameWrap">
+  <canvas id="canvas" width="480" height="640"></canvas>
+  <div class="uiTop" id="scoreTop">Skor: 0</div>
+  <div class="hint small" id="hintText">Klik / Tap / Spasi untuk melompat — tahan untuk lompatan lebih singkat</div>
+</div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('canvas');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+
+  // Game settings
+  const GRAVITY = 0.45;
+  const JUMP_V = -8.5;
+  const PIPE_SPEED = 2.5;
+  const PIPE_GAP = 140; // ruang antara top & bottom pipe
+  const PIPE_INTERVAL = 1500; // ms antar pipa
+  const BIRD_RADIUS = 14;
+  const GROUND_HEIGHT = 80;
+
+  let lastTime = 0;
+  let accum = 0;
+  let running = true;
+  let gameState = 'start'; // 'start', 'playing', 'gameover'
+  let score = 0;
+
+  // Bird
+  const bird = {
+    x: Math.floor(W * 0.28),
+    y: Math.floor(H/2),
+    vy: 0,
+    rotation: 0
+  };
+
+  // Pipes
+  let pipes = []; // each: {x, topHeight, passed}
+
+  // Spawn timer
+  let lastPipeAt = 0;
+
+  // UI
+  const scoreTop = document.getElementById('scoreTop');
+  const hintText = document.getElementById('hintText');
+
+  // Controls
+  function flap() {
+    if (gameState === 'start') {
+      gameState = 'playing';
+      hintText.style.display = 'none';
+    }
+    if (gameState === 'playing') {
+      bird.vy = JUMP_V;
+    }
+    if (gameState === 'gameover') resetGame();
+  }
+
+  // Input listeners
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'Space') { e.preventDefault(); flap(); }
+  });
+  canvas.addEventListener('mousedown', (e) => { flap(); });
+  canvas.addEventListener('touchstart', (e) => { e.preventDefault(); flap(); }, {passive:false});
+
+  // Reset
+  function resetGame() {
+    gameState = 'start';
+    pipes = [];
+    score = 0;
+    bird.y = Math.floor(H/2);
+    bird.vy = 0;
+    bird.rotation = 0;
+    lastPipeAt = performance.now();
+    hintText.style.display = 'block';
+    updateScoreUI();
+  }
+
+  // Create a pipe pair
+  function spawnPipe() {
+    const minTop = 40;
+    const maxTop = H - GROUND_HEIGHT - PIPE_GAP - 40;
+    const topHeight = Math.floor(Math.random() * (maxTop - minTop + 1)) + minTop;
+    pipes.push({ x: W + 20, top: topHeight, passed: false });
+  }
+
+  // Collision detection: circle vs rect
+  function circRectCollide(cx, cy, r, rx, ry, rw, rh) {
+    const closestX = Math.max(rx, Math.min(cx, rx + rw));
+    const closestY = Math.max(ry, Math.min(cy, ry + rh));
+    const dx = cx - closestX;
+    const dy = cy - closestY;
+    return (dx*dx + dy*dy) <= r*r;
+  }
+
+  function update(dt) {
+    if (gameState === 'playing') {
+      // Bird physics
+      bird.vy += GRAVITY * dt;
+      bird.y += bird.vy * dt;
+      bird.rotation = Math.max(-0.7, Math.min(1.1, bird.vy / 12));
+
+      // Ground collision
+      const groundY = H - GROUND_HEIGHT;
+      if (bird.y + BIRD_RADIUS >= groundY) {
+        bird.y = groundY - BIRD_RADIUS;
+        gameOver();
+      }
+      if (bird.y - BIRD_RADIUS <= 0) {
+        bird.y = BIRD_RADIUS;
+        bird.vy = 0;
+      }
+
+      // Pipes movement
+      for (let p of pipes) p.x -= PIPE_SPEED * dt;
+
+      // Spawn pipes
+      if (performance.now() - lastPipeAt > PIPE_INTERVAL) {
+        spawnPipe();
+        lastPipeAt = performance.now();
+      }
+
+      // Remove offscreen pipes
+      if (pipes.length && pipes[0].x < -60) pipes.shift();
+
+      // Collision with pipes & scoring
+      for (let p of pipes) {
+        const pipeW = 56;
+        // top pipe rect: (p.x, 0, pipeW, p.top)
+        // bottom pipe rect: (p.x, p.top + PIPE_GAP, pipeW, H - (p.top + PIPE_GAP) - GROUND_HEIGHT)
+        if (circRectCollide(bird.x, bird.y, BIRD_RADIUS, p.x, 0, pipeW, p.top) ||
+            circRectCollide(bird.x, bird.y, BIRD_RADIUS, p.x, p.top + PIPE_GAP, pipeW, H - (p.top + PIPE_GAP) - GROUND_HEIGHT)) {
+          gameOver();
+        }
+        // scoring: when bird passes pipe
+        if (!p.passed && p.x + pipeW < bird.x) {
+          p.passed = true;
+          score += 1;
+          updateScoreUI();
+        }
+      }
+    }
+  }
+
+  function gameOver() {
+    gameState = 'gameover';
+    hintText.innerText = 'Game Over! Klik / Tap / Spasi untuk mulai lagi';
+    hintText.style.display = 'block';
+  }
+
+  function updateScoreUI() {
+    scoreTop.innerText = 'Skor: ' + score;
+  }
+
+  function draw() {
+    // clear
+    ctx.clearRect(0,0,W,H);
+
+    // background sky gradient already via canvas CSS background, but draw subtle clouds
+    // Ground
+    ctx.fillStyle = 'rgba(222,216,149,1)';
+    ctx.fillRect(0, H - GROUND_HEIGHT, W, GROUND_HEIGHT);
+    // Decorative ground line
+    ctx.fillStyle = 'rgba(190,175,110,0.6)';
+    ctx.fillRect(0, H - GROUND_HEIGHT, W, 6);
+
+    // Pipes
+    for (let p of pipes) {
+      const pipeW = 56;
+      // top pipe
+      ctx.fillStyle = '#4caf50';
+      roundRect(ctx, p.x, 0, pipeW, p.top, 6, true, false);
+      // bottom pipe
+      const bottomY = p.top + PIPE_GAP;
+      const bottomH = H - GROUND_HEIGHT - bottomY;
+      roundRect(ctx, p.x, bottomY, pipeW, bottomH, 6, true, false);
+      // pipe rims
+      ctx.fillStyle = '#2e7d32';
+      ctx.fillRect(p.x-2, p.top - 6, pipeW+4, 6); // rim under top pipe
+      ctx.fillRect(p.x-2, bottomY+bottomH, pipeW+4, 6); // rim above bottom pipe
+    }
+
+    // Bird (circle with eye)
+    ctx.save();
+    ctx.translate(bird.x, bird.y);
+    ctx.rotate(bird.rotation);
+    // body
+    ctx.beginPath();
+    ctx.fillStyle = '#ffdd57';
+    ctx.arc(0, 0, BIRD_RADIUS, 0, Math.PI*2);
+    ctx.fill();
+    ctx.closePath();
+    // wing (simple)
+    ctx.beginPath();
+    ctx.fillStyle = '#f6c84c';
+    ctx.ellipse(-2, 2, 8, 5, -0.4, 0, Math.PI*2);
+    ctx.fill();
+    ctx.closePath();
+    // eye
+    ctx.beginPath();
+    ctx.fillStyle = '#222';
+    ctx.arc(5, -4, 3.2, 0, Math.PI*2);
+    ctx.fill();
+    ctx.closePath();
+    ctx.restore();
+
+    // Score big in center when playing
+    if (gameState === 'start') {
+      ctx.fillStyle = 'rgba(255,255,255,0.95)';
+      ctx.font = '28px Arial';
+      ctx.textAlign = 'center';
+      ctx.fillText('Flappy Mini', W/2, H*0.2);
+      ctx.font = '16px Arial';
+      ctx.fillText('Klik atau tekan Spasi untuk mulai', W/2, H*0.26);
+    } else if (gameState === 'gameover') {
+      ctx.fillStyle = 'rgba(0,0,0,0.5)';
+      ctx.fillRect(W/2 - 130, H/2 - 70, 260, 130);
+      ctx.fillStyle = '#fff';
+      ctx.font = '22px Arial';
+      ctx.textAlign = 'center';
+      ctx.fillText('Game Over', W/2, H/2 - 24);
+      ctx.font = '18px Arial';
+      ctx.fillText('Skor: ' + score, W/2, H/2 + 6);
+      ctx.font = '14px Arial';
+      ctx.fillText('Klik / Tap / Spasi untuk mulai lagi', W/2, H/2 + 36);
+    }
+
+    // small instructions bottom-left
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.font = '12px Arial';
+    ctx.textAlign = 'left';
+    ctx.fillText('Klik/tap/space = lompat', 10, H - 18);
+  }
+
+  // Utility: rounded rect
+  function roundRect(ctx, x, y, w, h, r, fill, stroke) {
+    if (typeof stroke === 'undefined') stroke = true;
+    if (typeof r === 'undefined') r = 5;
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+    if (fill) ctx.fill();
+    if (stroke) ctx.stroke();
+  }
+
+  // Main loop with fixed timestep scaling
+  function loop(t) {
+    if (!lastTime) lastTime = t;
+    const delta = t - lastTime;
+    lastTime = t;
+
+    // to keep physics consistent across frame rate we use a dt factor (roughly 60fps baseline)
+    const dt = Math.min(48, delta) / (1000/60); // dt ~ 1 at 60fps, scale otherwise
+    update(dt);
+    draw();
+
+    requestAnimationFrame(loop);
+  }
+
+  // Start
+  resetGame();
+  requestAnimationFrame(loop);
+
+  // Responsive canvas scaling
+  function resizeCanvasToFit() {
+    // Scale canvas to fit viewport while maintaining aspect ratio
+    const wrap = document.getElementById('gameWrap');
+    const maxW = Math.min(window.innerWidth - 32, 540);
+    const maxH = Math.min(window.innerHeight - 32, 900);
+    const scale = Math.min(maxW / W, maxH / H);
+    canvas.style.width = Math.floor(W * scale) + 'px';
+    canvas.style.height = Math.floor(H * scale) + 'px';
+  }
+  window.addEventListener('resize', resizeCanvasToFit);
+  resizeCanvasToFit();
+
+})();
+</script>
+</body>
+</html>
